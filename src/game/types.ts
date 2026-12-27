@@ -1,6 +1,7 @@
 export type GamePhase =
   | 'loading'
   | 'title'
+  | 'intro'
   | 'playing'
   | 'paused'
   | 'victory'
@@ -9,6 +10,16 @@ export type GamePhase =
 export type ChapterId = 'candlewick' | 'belfry' | 'starspire' | 'yule';
 
 export type CottageStyle = 'timber' | 'brick' | 'gingerbread' | 'slate' | 'alpine';
+
+export type StorySpeakerId = 'narrator' | 'pip' | 'bram' | 'maren' | 'nora';
+
+export type StoryCameraShot = 'panorama' | 'pip' | 'belfry' | 'market' | 'pond' | 'aurora';
+
+export interface StoryLine {
+  speaker: StorySpeakerId;
+  text: string;
+  cameraShot?: StoryCameraShot;
+}
 
 export interface Vec2 {
   x: number;
@@ -115,17 +126,31 @@ export interface HudSnapshot {
   toastTone: 'gold' | 'ice' | 'rose';
   muted: boolean;
   bestScore: number;
+  bestScores: Partial<Record<ChapterId, number>>;
+  chapterStars: Partial<Record<ChapterId, number>>;
   unlockedChapters: ChapterId[];
+  completedChapters: ChapterId[];
   isTouchDevice: boolean;
   isNewBest: boolean;
+  earnedStars: number;
   progressLabel: string;
   loadingProgress: number;
+  // Story state
+  questText: string;
+  introLine: StoryLine | null;
+  introIndex: number;
+  introTotal: number;
+  storyBanner: StoryLine | null;
+  outroLines: StoryLine[];
+  nextChapterId: ChapterId | null;
 }
 
 export interface SaveData {
   muted: boolean;
   bestScores: Partial<Record<ChapterId, number>>;
+  chapterStars: Partial<Record<ChapterId, number>>;
   unlockedChapters: ChapterId[];
+  completedChapters: ChapterId[];
   bestTimes: Partial<Record<ChapterId, number>>;
 }
 
@@ -161,4 +186,12 @@ export interface BoxCollider {
   eaveY: number;
   peakY: number;
   hasRoofWalk: boolean;
+}
+
+export interface CircleCollider {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  topY: number;
 }

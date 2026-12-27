@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PALETTE } from '../constants.ts';
 import { createUpdraftMaterial } from '../shaders.ts';
 import type { ProceduralTextureSet } from '../textures.ts';
-import type { BoxCollider, CottageSpec, CottageStyle, SpireBellSpec, UpdraftVolume } from '../types.ts';
+import type { BoxCollider, CircleCollider, CottageSpec, CottageStyle, SpireBellSpec, UpdraftVolume } from '../types.ts';
 import { getTerrainHeight } from '../world.ts';
 
 export interface CottageInstance {
@@ -17,6 +17,7 @@ export interface CottageInstance {
   beacon: THREE.Group;
   snowGlow: THREE.Mesh;
   giftBoxes: THREE.Group;
+  villager: THREE.Group;
   emberDot: THREE.MeshBasicMaterial;
   lightLerp: number;
 }
@@ -32,6 +33,8 @@ export interface SpireBellInstance {
   beacon: THREE.Group;
   auraMat: THREE.MeshBasicMaterial;
   glowLight: THREE.PointLight;
+  minuteHands: THREE.Group[];
+  hourHands: THREE.Group[];
 }
 
 export interface GrandTreeVisual {
@@ -87,6 +90,57 @@ function buildPitchedRoofGeometry(width: number, depth: number, height: number):
   return geo;
 }
 
+function buildPorchVillager(cottageId: string, idx: number): THREE.Group {
+  const palette: Record<string, { coat: number; hat: number }> = {
+    c_sw_bakery: { coat: 0x9c422c, hat: 0xfff6ea }, // Baker Maren
+    c_se_watch: { coat: 0x5c4632, hat: 0x3a2f2a },  // Old Bram
+    c_ne_caroler: { coat: 0x1e6b54, hat: 0x1b5946 }, // Nora
+  };
+  const defaults: Array<{ coat: number; hat: number }> = [
+    { coat: 0x355c8c, hat: 0xd99e32 },
+    { coat: 0x7c3e66, hat: 0xf4e8d4 },
+    { coat: 0x2b6e58, hat: 0xc9353c },
+    { coat: 0x9a5b32, hat: 0x2c4b6e },
+  ];
+  const pick = palette[cottageId] ?? defaults[idx % defaults.length]!;
+  const g = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.ConeGeometry(0.28, 0.72, 10),
+    new THREE.MeshStandardMaterial({ color: pick.coat, roughness: 0.8 }),
+  );
+  body.position.y = 0.36;
+  body.castShadow = true;
+
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xf5d4bd, roughness: 0.65 }),
+  );
+  head.position.y = 0.86;
+
+  const hat = new THREE.Mesh(
+    new THREE.ConeGeometry(0.19, 0.32, 10),
+    new THREE.MeshStandardMaterial({ color: pick.hat, roughness: 0.8 }),
+  );
+  hat.position.y = 1.08;
+
+  const pom = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 8, 6),
+    new THREE.MeshStandardMaterial({ color: 0xf7efe4, roughness: 0.9 }),
+  );
+  pom.position.y = 1.24;
+
+  const candle = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.085, 0),
+    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+  );
+  candle.position.set(0.24, 0.62, 0.16);
+  candle.name = 'lantern';
+
+  g.add(body, head, hat, pom, candle);
+  return g;
+}
+
 export function buildCottages(
   specs: CottageSpec[],
   textures: ProceduralTextureSet,
@@ -128,6 +182,7 @@ export function buildCottages(
     roughness: 0.6,
   });
 
+  let cottageIdx = 0;
   for (const spec of specs) {
     const baseY = getTerrainHeight(spec.x, spec.z);
     const cg = new THREE.Group();
@@ -258,8 +313,10 @@ export function buildCottages(
     makeWindow(spec.width * 0.25, 1.75, -frontZ, Math.PI);
     makeWindow(spec.width * 0.5 + 0.05, 1.85, 0, Math.PI / 2);
     makeWindow(-spec.width * 0.5 - 0.05, 1.85, 0, -Math.PI / 2);
-    // Upper gable window
-    makeWindow(0, spec.wallHeight + spec.roofHeight * 0.34, frontZ - 0.02, 0);
+    // Upper triangular gable windows on left/right (+X / -X) faces (flush beneath the ridge!)
+    const gableWinY = spec.wallHeight + spec.roofHeight * 0.34;
+    makeWindow(spec.width * 0.5 + 0.45, gableWinY, 0, Math.PI / 2);
+    makeWindow(-(spec.width * 0.5 + 0.45), gableWinY, 0, -Math.PI / 2);
 
     // Warm porch gift boxes (appear joyfully once cottage lights up!)
     const giftBoxes = new THREE.Group();
@@ -281,6 +338,12 @@ export function buildCottages(
     giftBoxes.add(g1, g2, gRibbon);
     giftBoxes.scale.setScalar(0.001);
     cg.add(giftBoxes);
+
+    // Charming porch villager who pops out cheering once their hearth is awakened!
+    const villager = buildPorchVillager(spec.id, cottageIdx++);
+    villager.position.set(-1.18, 0, spec.depth * 0.5 + 0.72);
+    villager.scale.setScalar(0.001);
+    cg.add(villager);
 
     // Warm golden light splash on snow (additive radial decal — zero dynamic light cost!)
     const glowGeo = new THREE.PlaneGeometry(spec.width * 2.5, spec.depth * 2.6);
@@ -360,6 +423,7 @@ export function buildCottages(
       beacon,
       snowGlow,
       giftBoxes,
+      villager,
       emberDot,
       lightLerp: 0,
     });
@@ -384,10 +448,18 @@ export function buildCottages(
 export function buildSpireBells(
   specs: SpireBellSpec[],
   textures: ProceduralTextureSet,
-): { bells: SpireBellInstance[]; updrafts: UpdraftVolume[]; group: THREE.Group } {
+): {
+  bells: SpireBellInstance[];
+  updrafts: UpdraftVolume[];
+  boxColliders: BoxCollider[];
+  circleColliders: CircleCollider[];
+  group: THREE.Group;
+} {
   const group = new THREE.Group();
   const bells: SpireBellInstance[] = [];
   const updrafts: UpdraftVolume[] = [];
+  const boxColliders: BoxCollider[] = [];
+  const circleColliders: CircleCollider[] = [];
 
   const stoneMat = new THREE.MeshStandardMaterial({
     color: 0x5c687e,
@@ -420,6 +492,8 @@ export function buildSpireBells(
     bg.rotation.y = spec.rotY;
 
     let bellLocalY = spec.y - baseY;
+    const minuteHands: THREE.Group[] = [];
+    const hourHands: THREE.Group[] = [];
 
     if (spec.kind === 'clocktower') {
       // Grand Nordic Clocktower Belfry rising tall over Town Square
@@ -434,8 +508,9 @@ export function buildSpireBells(
       plinth.position.y = 0.2;
       bg.add(plinth);
 
-      // Illuminated Roman-numeral clock faces on all 4 walls
+      // Illuminated clock faces with live animated hands marching toward Midnight!
       const faceGeo = new THREE.CircleGeometry(1.55, 24);
+      const handMat = new THREE.MeshBasicMaterial({ color: 0x1c1208 });
       const offsets: Array<[number, number, number]> = [
         [0, 6.3, 2.86],
         [0, 6.3, -2.86],
@@ -444,10 +519,36 @@ export function buildSpireBells(
       ];
       const rots = [0, Math.PI, Math.PI / 2, -Math.PI / 2];
       offsets.forEach(([fx, fy, fz], idx) => {
+        const faceGroup = new THREE.Group();
+        faceGroup.position.set(fx, fy, fz);
+        faceGroup.rotation.y = rots[idx]!;
         const f = new THREE.Mesh(faceGeo, clockMat);
-        f.position.set(fx, fy, fz);
-        f.rotation.y = rots[idx]!;
-        bg.add(f);
+        faceGroup.add(f);
+
+        const hourPivot = new THREE.Group();
+        hourPivot.position.z = 0.04;
+        const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.72, 0.04), handMat);
+        hBar.position.y = 0.32;
+        hourPivot.add(hBar);
+        faceGroup.add(hourPivot);
+        hourHands.push(hourPivot);
+
+        const minPivot = new THREE.Group();
+        minPivot.position.z = 0.06;
+        const mBar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.06, 0.04), handMat);
+        mBar.position.y = 0.48;
+        minPivot.add(mBar);
+        faceGroup.add(minPivot);
+        minuteHands.push(minPivot);
+
+        const pin = new THREE.Mesh(
+          new THREE.CircleGeometry(0.1, 10),
+          new THREE.MeshBasicMaterial({ color: 0xc9353c }),
+        );
+        pin.position.z = 0.08;
+        faceGroup.add(pin);
+
+        bg.add(faceGroup);
       });
 
       // Open arched belfry deck
@@ -481,6 +582,18 @@ export function buildSpireBells(
       bg.add(finial);
 
       bellLocalY = 10.8;
+      boxColliders.push({
+        id: spec.id,
+        x: spec.x,
+        z: spec.z,
+        halfW: 2.85,
+        halfD: 2.85,
+        rotY: spec.rotY,
+        baseY,
+        eaveY: baseY + 8.75,
+        peakY: baseY + 8.75,
+        hasRoofWalk: false,
+      });
     } else if (spec.kind === 'arch') {
       // Ornate Market Bell Arch draped in pine garlands
       for (const px of [-2.4, 2.4]) {
@@ -488,6 +601,8 @@ export function buildSpireBells(
         col.position.set(px, 3.3, 0);
         col.castShadow = true;
         bg.add(col);
+        const wp = new THREE.Vector3(px, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), spec.rotY).add(bg.position);
+        circleColliders.push({ id: `${spec.id}_p_${px}`, x: wp.x, z: wp.z, radius: 0.62, topY: baseY + 6.6 });
       }
       const beam = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.85, 1.35), stoneMat);
       beam.position.set(0, 6.6, 0);
@@ -504,9 +619,13 @@ export function buildSpireBells(
       for (const a of [0, 1, 2, 3]) {
         const ang = (a / 4) * Math.PI * 2 + Math.PI / 4;
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 6.6, 8), stoneMat);
-        post.position.set(Math.cos(ang) * 2.1, 3.3, Math.sin(ang) * 2.1);
+        const lx = Math.cos(ang) * 2.1;
+        const lz = Math.sin(ang) * 2.1;
+        post.position.set(lx, 3.3, lz);
         post.castShadow = true;
         bg.add(post);
+        const wp = new THREE.Vector3(lx, 0, lz).applyAxisAngle(new THREE.Vector3(0, 1, 0), spec.rotY).add(bg.position);
+        circleColliders.push({ id: `${spec.id}_c_${a}`, x: wp.x, z: wp.z, radius: 0.36, topY: baseY + 6.6 });
       }
       const dome = new THREE.Mesh(new THREE.ConeGeometry(3.3, 3.6, 8), copperMat);
       dome.position.y = 8.2;
@@ -590,10 +709,12 @@ export function buildSpireBells(
       beacon,
       auraMat,
       glowLight,
+      minuteHands,
+      hourHands,
     });
   }
 
-  return { bells, updrafts, group };
+  return { bells, updrafts, boxColliders, circleColliders, group };
 }
 
 export function buildGrandChristmasTree(glowTexture: THREE.CanvasTexture): GrandTreeVisual {
@@ -708,8 +829,8 @@ export function buildGrandChristmasTree(glowTexture: THREE.CanvasTexture): Grand
   starGroup.add(s1, s2, starHalo);
   group.add(starGroup);
 
-  const starLight = new THREE.PointLight(0xffcf70, 9, 26, 1.35);
-  starLight.position.set(0, 10.6, 0);
+  const starLight = new THREE.PointLight(0xffcf70, 6, 22, 1.5);
+  starLight.position.set(0, 11.4, 0);
   group.add(starLight);
 
   return {
@@ -722,15 +843,15 @@ export function buildGrandChristmasTree(glowTexture: THREE.CanvasTexture): Grand
       for (let i = 0; i < bulbs.length; i++) {
         const b = bulbs[i]!;
         const lit = progress >= b.threshold || allComplete;
-        const target = lit ? 1.85 + 0.55 * Math.sin(time * 3.8 + i * 0.7) : 0.1;
+        const target = lit ? 1.45 + 0.42 * Math.sin(time * 3.8 + i * 0.7) : 0.1;
         b.mat.emissiveIntensity += (target - b.mat.emissiveIntensity) * 0.1;
       }
       starGroup.rotation.y = time * (allComplete ? 1.15 : 0.45);
-      const starPower = allComplete ? 3.8 : 0.6 + progress * 1.9;
+      const starPower = allComplete ? 3.0 : 0.55 + progress * 1.5;
       starMat.emissiveIntensity = starPower;
-      starLight.intensity = 9 + progress * 14 + (allComplete ? 10 : 0);
-      starHalo.material.opacity = allComplete ? 0.92 : 0.3 + progress * 0.45;
-      const sc = allComplete ? 1.25 + Math.sin(time * 4) * 0.08 : 0.95 + progress * 0.18;
+      starLight.intensity = 6 + progress * 9 + (allComplete ? 6 : 0);
+      starHalo.material.opacity = allComplete ? 0.85 : 0.28 + progress * 0.4;
+      const sc = allComplete ? 1.22 + Math.sin(time * 4) * 0.08 : 0.95 + progress * 0.16;
       starGroup.scale.setScalar(sc);
     },
   };

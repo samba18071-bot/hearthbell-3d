@@ -25,10 +25,38 @@ import {
 } from './entities/village.ts';
 import { InputController } from './input.ts';
 import { createAuroraSkyMaterial } from './shaders.ts';
+import { CHAPTER_ORDER, CHAPTER_STORY, COTTAGE_LORE } from './story.ts';
 import { loadSaveData, saveSaveData } from './storage.ts';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures.ts';
-import type { BoxCollider, ChapterConfig, ChapterId, GamePhase, HudSnapshot, SaveData, UpdraftVolume } from './types.ts';
+import type {
+  BoxCollider,
+  ChapterConfig,
+  ChapterId,
+  CircleCollider,
+  GamePhase,
+  HudSnapshot,
+  SaveData,
+  StoryLine,
+  UpdraftVolume,
+} from './types.ts';
 import { buildWorldEnvironment, resolveWallCollisions, sampleWalkableSurface, type WorldVisuals } from './world.ts';
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+      mesh.geometry.dispose();
+    }
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m && typeof m.dispose === 'function') m.dispose();
+      }
+    } else if (mat && typeof mat.dispose === 'function') {
+      mat.dispose();
+    }
+  });
+}
 
 export class HearthbellEngine {
   private readonly canvas: HTMLCanvasElement;
@@ -58,6 +86,7 @@ export class HearthbellEngine {
   private ornaments: OrnamentInstance[] = [];
   private squalls: SquallInstance[] = [];
   private colliders: BoxCollider[] = [];
+  private circleColliders: CircleCollider[] = [];
   private updrafts: UpdraftVolume[] = [];
 
   private save: SaveData;
@@ -100,11 +129,25 @@ export class HearthbellEngine {
   private combo = 0;
   private comboTimer = 0;
   private beatClock = 0;
+  private lastBeatIndex = -1;
   private isNewBest = false;
+  private earnedStars = 0;
   private fireworkTimer = 0;
   private emberTimer = 0;
+  private stepTimer = 0;
+  private lastTickSec = -1;
+  private prevGrounded = true;
+  private prevVy = 0;
   private totalTime = 0;
   private loadingProgress = 0.25;
+
+  // Story progression & live dialogue state
+  private introIndex = 0;
+  private storyQueue: StoryLine[] = [];
+  private activeStoryBanner: StoryLine | null = null;
+  private storyBannerTimer = 0;
+  private firedBeats = new Set<string>();
+  private lastOutroLines: StoryLine[] = [];
 
   // Toast feedback
   private toastText: string | null = null;
@@ -174,8 +217,8 @@ export class HearthbellEngine {
     this.moonLight.shadow.bias = -0.0005;
     this.scene.add(this.moonLight);
 
-    this.warmAmbientFill = new THREE.PointLight(0xffb55a, 6, 42, 1.2);
-    this.warmAmbientFill.position.set(0, 6.5, 4);
+    this.warmAmbientFill = new THREE.PointLight(0xffb55a, 6, 38, 1.35);
+    this.warmAmbientFill.position.set(0, 6.2, 4.5);
     this.scene.add(this.warmAmbientFill);
 
     // 5. Build procedural textures, sky dome, world environment, grand tree, Pip, particles
@@ -203,8 +246,10 @@ export class HearthbellEngine {
     this.input = new InputController(this.canvas, {
       onPauseToggle: () => this.togglePause(),
       onMuteToggle: () => this.toggleMute(),
-      onRestart: () => this.startChapter(this.chapter.id),
+      onRestart: () => this.startChapter(this.chapter.id, true),
       onFirstGesture: () => this.audio.unlock(),
+      onAdvanceIntro: () => this.advanceIntro(),
+      onSkipIntro: () => this.skipIntro(),
     });
 
     // Load default chapter into live background scene right away!
@@ -222,8 +267,10 @@ export class HearthbellEngine {
     return this.input;
   }
 
-  public startChapter(id: ChapterId): void {
+  public startChapter(id: ChapterId, skipIntro = false): void {
     this.audio.unlock();
+    this.audio.setPaused(false);
+    this.audio.resetMusicSequence();
     this.chapter = getChapterById(id);
     this.loadChapterGeometry(this.chapter);
     this.particles.clearTransient();
@@ -246,29 +293,91 @@ export class HearthbellEngine {
     this.score = 0;
     this.combo = 0;
     this.comboTimer = 0;
+    this.beatClock = 0;
+    this.lastBeatIndex = -1;
     this.dashTimer = 0;
     this.dashCooldown = 0;
     this.bellCooldown = 0;
     this.hitCooldown = 0;
     this.isNewBest = false;
+    this.earnedStars = 0;
     this.fireworkTimer = 0;
+    this.stepTimer = 0;
+    this.lastTickSec = -1;
+    this.prevGrounded = true;
+    this.prevVy = 0;
+    this.toastText = null;
+    this.toastTimer = 0;
 
+    // Reset story state
+    this.introIndex = 0;
+    this.storyQueue = [];
+    this.activeStoryBanner = null;
+    this.storyBannerTimer = 0;
+    this.firedBeats.clear();
+    this.lastOutroLines = [];
+
+    const story = CHAPTER_STORY[this.chapter.id];
+    if (!skipIntro && story.intro.length > 0) {
+      this.phase = 'intro';
+      this.input.setGameplayActive(false);
+      this.input.setIntroActive(true);
+      this.audio.playDialogueChime();
+      this.emitHud();
+      return;
+    }
+
+    this.beginActivePlay();
+  }
+
+  private beginActivePlay(): void {
     this.phase = 'playing';
+    this.input.setIntroActive(false);
     this.input.setGameplayActive(true);
-    this.showToast(
-      this.chapter.isPeaceful
-        ? 'Peaceful Yule — ring bells & ride updrafts freely!'
-        : `Awaken all hearths & ring ${this.chapter.bells.length > 1 ? 'the Great Bells' : 'the Midnight Belfry'}!`,
-      'gold',
-      3.8,
-    );
+    this.audio.setPaused(false);
+    this.beatClock = 0;
+    this.lastBeatIndex = -1;
+
+    const story = CHAPTER_STORY[this.chapter.id];
+    if (this.chapter.isPeaceful && story.beats.peacefulWelcome) {
+      this.enqueueStoryBeat(story.beats.peacefulWelcome, 'peacefulWelcome');
+    } else {
+      this.showToast(
+        `${story.actLabel}: ${story.chapterTitle}`,
+        'gold',
+        3.2,
+      );
+    }
     this.emitHud();
+  }
+
+  public advanceIntro(): void {
+    if (this.phase !== 'intro') return;
+    const story = CHAPTER_STORY[this.chapter.id];
+    this.audio.unlock();
+    this.audio.playDialogueChime();
+    if (this.introIndex + 1 < story.intro.length) {
+      this.introIndex++;
+      this.emitHud();
+    } else {
+      this.beginActivePlay();
+    }
+  }
+
+  public skipIntro(): void {
+    if (this.phase !== 'intro') return;
+    this.audio.unlock();
+    this.beginActivePlay();
   }
 
   public returnToTitle(): void {
     this.phase = 'title';
+    this.input.setIntroActive(false);
     this.input.setGameplayActive(false);
+    this.audio.setPaused(false);
     this.toastText = null;
+    this.activeStoryBanner = null;
+    this.storyQueue = [];
     this.emitHud();
   }
 
@@ -276,10 +385,12 @@ export class HearthbellEngine {
     if (this.phase === 'playing') {
       this.phase = 'paused';
       this.input.setGameplayActive(false);
+      this.audio.setPaused(true);
       this.emitHud();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
       this.input.setGameplayActive(true);
+      this.audio.setPaused(false);
       this.emitHud();
     }
   }
@@ -299,6 +410,10 @@ export class HearthbellEngine {
     if (this.phase === 'playing') this.input.triggerTouchDash();
   }
 
+  public playTalkBlip(speaker: string): void {
+    this.audio.playTalkBlip(speaker);
+  }
+
   public launchCelebrationFirework(): void {
     const a = Math.random() * Math.PI * 2;
     const dist = 6 + Math.random() * 14;
@@ -307,17 +422,26 @@ export class HearthbellEngine {
 
   private loadChapterGeometry(cfg: ChapterConfig): void {
     while (this.chapterRoot.children.length > 0) {
-      this.chapterRoot.remove(this.chapterRoot.children[0]!);
+      const child = this.chapterRoot.children[0]!;
+      this.chapterRoot.remove(child);
+      disposeObjectTree(child);
     }
 
     const builtCottages = buildCottages(cfg.cottages, this.textures);
     this.cottages = builtCottages.cottages;
-    this.colliders = builtCottages.colliders;
     this.chapterRoot.add(builtCottages.group);
 
     const builtBells = buildSpireBells(cfg.bells, this.textures);
     this.bells = builtBells.bells;
     this.chapterRoot.add(builtBells.group);
+
+    this.colliders = [...builtCottages.colliders, ...builtBells.boxColliders];
+    // Solid collision for Grand Christmas Tree base, plaza props, Market Arch & Pond Chapel pillars
+    this.circleColliders = [
+      { id: 'grand_tree_base', x: 0, z: 0, radius: 3.45, topY: 12.0 },
+      ...this.world.propColliders,
+      ...builtBells.circleColliders,
+    ];
 
     this.updrafts = [
       ...this.cottages.map((c) => c.updraft),
@@ -354,6 +478,21 @@ export class HearthbellEngine {
     this.toastText = text;
     this.toastTone = tone;
     this.toastTimer = duration;
+  }
+
+  private enqueueStoryBeat(line: StoryLine | undefined, beatKey?: string): void {
+    if (!line) return;
+    if (beatKey) {
+      if (this.firedBeats.has(beatKey)) return;
+      this.firedBeats.add(beatKey);
+    }
+    if (!this.activeStoryBanner) {
+      this.activeStoryBanner = line;
+      this.storyBannerTimer = 5.2;
+      this.audio.playDialogueChime();
+    } else if (this.storyQueue.length < 3) {
+      this.storyQueue.push(line);
+    }
   }
 
   private triggerShake(magnitude: number, duration = 0.28): void {
@@ -406,22 +545,48 @@ export class HearthbellEngine {
         this.comboTimer = BEAT.comboWindowSec;
         const mult = 1 + Math.min(5, this.combo - 1) * 0.25;
         const beatMult = beat.inWindow ? SCORING.beatBonusMultiplier : 1;
-        this.score += Math.round(SCORING.hearthBase * mult * beatMult);
+        const gained = Math.round(SCORING.hearthBase * mult * beatMult);
+        this.score += gained;
         this.warmth = Math.min(100, this.warmth + 14);
 
         this.audio.playHearthIgnite(this.combo);
         this.particles.spawnSparkBurst(c.chimneyWorldPos.x, c.chimneyWorldPos.y + 0.4, c.chimneyWorldPos.z, 18, 0xffcc60, 6.2, 'glow');
         this.particles.spawnSparkBurst(c.spec.x, c.group.position.y + 3.2, c.spec.z, beat.inWindow ? 9 : 5, 0xfff0b0, 4.4, 'note');
         this.particles.spawnSkyLantern(c.chimneyWorldPos.x, c.chimneyWorldPos.y + 1.0, c.chimneyWorldPos.z);
+        this.particles.spawnFloatingText(
+          c.spec.x,
+          c.group.position.y + c.spec.wallHeight + c.spec.roofHeight + 1.5,
+          c.spec.z,
+          beat.inWindow ? `HARMONY +${gained}` : `+${gained}`,
+          beat.inWindow ? '#ffe59e' : '#ffcf70',
+        );
 
         const litCount = this.cottages.filter((x) => x.lit).length;
+        const lore = COTTAGE_LORE[c.spec.id];
+        const cottageName = lore?.name ?? 'Hearth';
         this.showToast(
           beat.inWindow
-            ? `Harmony Hearth x${this.combo}! (${litCount}/${this.cottages.length})`
-            : `Hearth Awakened! (${litCount}/${this.cottages.length})`,
+            ? `${cottageName} · Harmony x${this.combo}! (${litCount}/${this.cottages.length})`
+            : `${cottageName} Awakened! (${litCount}/${this.cottages.length})`,
           'gold',
-          1.9,
+          2.2,
         );
+
+        const story = CHAPTER_STORY[this.chapter.id];
+        if (!this.chapter.isPeaceful) {
+          if (litCount === 1) {
+            this.enqueueStoryBeat(story.beats.firstHearth, 'firstHearth');
+          } else if (litCount === Math.ceil(this.cottages.length / 2)) {
+            this.enqueueStoryBeat(story.beats.halfway, 'halfway');
+          } else if (litCount === this.cottages.length) {
+            this.enqueueStoryBeat(story.beats.allHearths, 'allHearths');
+          } else if (lore?.line && !this.activeStoryBanner) {
+            this.enqueueStoryBeat({
+              speaker: c.spec.id === 'c_sw_bakery' ? 'maren' : c.spec.id === 'c_se_watch' ? 'bram' : c.spec.id === 'c_ne_caroler' ? 'nora' : 'narrator',
+              text: `${lore.owner}: “${lore.line}”`,
+            });
+          }
+        }
       }
     }
 
@@ -443,9 +608,20 @@ export class HearthbellEngine {
           hitSomething = true;
           this.combo += 2;
           this.comboTimer = BEAT.comboWindowSec;
-          this.score += Math.round(SCORING.greatBellBase * (beat.inWindow ? 1.25 : 1));
+          const bellPts = Math.round(SCORING.greatBellBase * (beat.inWindow ? 1.25 : 1));
+          this.score += bellPts;
           this.warmth = Math.min(100, this.warmth + 28);
+          this.particles.spawnFloatingText(b.bellPos.x, b.bellPos.y + 2.4, b.bellPos.z, `+${bellPts}!`, '#fff3c4');
           this.showToast(`${b.spec.label} Tolls!`, 'gold', 2.8);
+          const rungCount = this.bells.filter((x) => x.rung).length;
+          const story = CHAPTER_STORY[this.chapter.id];
+          if (!this.chapter.isPeaceful) {
+            if (rungCount === 1 && this.bells.length > 1) {
+              this.enqueueStoryBeat(story.beats.firstBell, 'firstBell');
+            } else if (rungCount === 2 && this.bells.length > 2) {
+              this.enqueueStoryBeat(story.beats.secondBell, 'secondBell');
+            }
+          }
           for (let i = 0; i < 4; i++) {
             this.particles.spawnSkyLantern(
               b.spec.x + (Math.random() - 0.5) * 6,
@@ -468,7 +644,11 @@ export class HearthbellEngine {
         this.warmth = Math.min(100, this.warmth + 8);
         this.audio.playSquallDispel();
         this.particles.spawnSparkBurst(sq.x, sq.y + 1.5, sq.z, 20, 0xb8ecff, 6.4, 'snow');
+        this.particles.spawnFloatingText(sq.x, sq.y + 2.6, sq.z, '+150', '#b8ecff');
         this.showToast('Frost Squall Cleared! +150', 'ice', 1.6);
+        if (!this.chapter.isPeaceful) {
+          this.enqueueStoryBeat(CHAPTER_STORY[this.chapter.id].beats.firstSquall, 'firstSquall');
+        }
       }
     }
 
@@ -504,9 +684,33 @@ export class HearthbellEngine {
     if (prevTime === undefined || this.elapsedSec < prevTime) {
       this.save.bestTimes[this.chapter.id] = Math.round(this.elapsedSec);
     }
+
+    // Award 1–3 story stars: 1 for completion, +1 for >= 60s left or 50%+ warmth, +1 for all ornaments or high score
+    const ornamentsFound = this.ornaments.filter((o) => o.collected).length;
+    let stars = 1;
+    if (this.timeRemainingSec >= 40 || this.warmth >= 55) stars++;
+    if (ornamentsFound >= this.ornaments.length || this.score >= this.cottages.length * 480) stars++;
+    this.earnedStars = Math.min(3, stars);
+    const prevStars = this.save.chapterStars[this.chapter.id] ?? 0;
+    if (this.earnedStars > prevStars) this.save.chapterStars[this.chapter.id] = this.earnedStars;
+
+    // Record chapter completion & unlock the next chapter in sequence
+    if (!this.save.completedChapters.includes(this.chapter.id)) {
+      this.save.completedChapters.push(this.chapter.id);
+    }
+    const orderIdx = CHAPTER_ORDER.indexOf(this.chapter.id);
+    const nextId = orderIdx >= 0 && orderIdx + 1 < CHAPTER_ORDER.length ? CHAPTER_ORDER[orderIdx + 1] : undefined;
+    if (nextId && !this.save.unlockedChapters.includes(nextId)) {
+      this.save.unlockedChapters.push(nextId);
+    }
     saveSaveData(this.save);
 
+    this.lastOutroLines = CHAPTER_STORY[this.chapter.id].outro;
+    this.activeStoryBanner = null;
+    this.storyQueue = [];
+
     this.phase = 'victory';
+    this.input.setIntroActive(false);
     this.input.setGameplayActive(false);
     this.audio.playVictoryFanfare();
     this.triggerShake(0.35, 0.55);
@@ -522,10 +726,17 @@ export class HearthbellEngine {
   }
 
   private updateGameplay(dt: number): void {
-    const inp = this.input.consume();
+    const inp = this.input.consume(dt);
 
     this.elapsedSec += dt;
     this.beatClock += dt;
+    const beatSec = 60 / BEAT.bpm;
+    const beatIndex = Math.floor(this.beatClock / beatSec);
+    if (beatIndex > this.lastBeatIndex) {
+      this.lastBeatIndex = beatIndex;
+      this.audio.triggerBeatTick();
+    }
+
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     this.bellCooldown = Math.max(0, this.bellCooldown - dt);
     this.hitCooldown = Math.max(0, this.hitCooldown - dt);
@@ -536,6 +747,22 @@ export class HearthbellEngine {
       this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
       const chorusShield = this.combo >= BEAT.chorusThreshold ? 0.5 : 1.0;
       this.warmth = Math.max(0, this.warmth - this.chapter.warmthDrainPerSec * chorusShield * dt);
+
+      const story = CHAPTER_STORY[this.chapter.id];
+      if (this.warmth <= 32) {
+        this.enqueueStoryBeat(story.beats.lowWarmth, 'lowWarmth');
+      }
+      if (this.timeRemainingSec <= 60 && this.timeRemainingSec > 0) {
+        this.enqueueStoryBeat(story.beats.finalMinute, 'finalMinute');
+      }
+      // Subtle clocktower ticks in the final 10 seconds before midnight!
+      if (this.timeRemainingSec <= 10 && this.timeRemainingSec > 0) {
+        const secCeil = Math.ceil(this.timeRemainingSec);
+        if (secCeil !== this.lastTickSec) {
+          this.lastTickSec = secCeil;
+          this.audio.playClockTick(secCeil % 2 === 0);
+        }
+      }
 
       if (this.warmth <= 0 || this.timeRemainingSec <= 0) {
         this.phase = 'dimmed';
@@ -653,7 +880,14 @@ export class HearthbellEngine {
       this.pz *= k;
     }
 
-    const pushed = resolveWallCollisions(this.px, this.pz, this.py, PHYSICS.playerRadius, this.colliders);
+    const pushed = resolveWallCollisions(
+      this.px,
+      this.pz,
+      this.py,
+      PHYSICS.playerRadius,
+      this.colliders,
+      this.circleColliders,
+    );
     this.px = pushed.x;
     this.pz = pushed.z;
 
@@ -661,11 +895,38 @@ export class HearthbellEngine {
     this.isOnIce = surface.onIce && this.py <= surface.height + 0.16;
 
     if (this.py <= surface.height) {
+      if (!this.prevGrounded && this.prevVy < -3.8) {
+        this.audio.playLand(Math.abs(this.prevVy));
+        this.particles.spawnStepPuff(this.px, surface.height, this.pz, surface.onIce);
+        this.particles.spawnStepPuff(this.px, surface.height, this.pz, surface.onIce);
+      }
       this.py = surface.height;
       if (this.vy < 0) this.vy = 0;
       this.grounded = true;
     } else {
       this.grounded = false;
+    }
+    this.prevGrounded = this.grounded;
+    this.prevVy = this.vy;
+
+    // Crisp running snow footsteps, ice-skate shimmer & glide trail juice
+    const hSpeed = Math.hypot(this.vx, this.vz);
+    if (this.grounded && hSpeed > 1.8) {
+      this.stepTimer += dt;
+      const interval = this.isOnIce ? 0.22 : Math.max(0.24, 0.42 - hSpeed * 0.015);
+      if (this.stepTimer >= interval) {
+        this.stepTimer = 0;
+        this.audio.playFootstep(this.isOnIce);
+        this.particles.spawnStepPuff(this.px, this.py, this.pz, this.isOnIce);
+      }
+    } else if (this.isGliding || this.dashTimer > 0) {
+      this.stepTimer += dt;
+      if (this.stepTimer >= 0.08) {
+        this.stepTimer = 0;
+        this.particles.spawnStepPuff(this.px, this.py + 0.35, this.pz, this.dashTimer > 0);
+      }
+    } else {
+      this.stepTimer = 0;
     }
 
     // Collect Star Ornaments
@@ -678,6 +939,7 @@ export class HearthbellEngine {
         this.warmth = Math.min(100, this.warmth + 10);
         this.audio.playOrnamentSparkle();
         this.particles.spawnSparkBurst(o.spec.x, o.group.position.y, o.spec.z, 16, 0xffe484, 5.2, 'glow');
+        this.particles.spawnFloatingText(o.spec.x, o.group.position.y + 1.0, o.spec.z, '+175', '#ffe59e');
         this.showToast('Star Ornament Found! +175', 'gold', 1.7);
       }
     }
@@ -707,7 +969,7 @@ export class HearthbellEngine {
       }
     }
 
-    this.audio.updateBeat(dt, true);
+    // Beat audio is now driven directly from the unified beatClock above.
   }
 
   private updateWorldVisuals(dt: number): void {
@@ -722,9 +984,9 @@ export class HearthbellEngine {
     this.grandTree.update(this.totalTime, isTitle ? 0.85 : progress, allComplete || isTitle);
 
     // Warm up lighting across the whole village as hearths awaken!
-    this.hemiLight.intensity = 0.94 + (isTitle ? 0.28 : progress * 0.42);
-    this.warmAmbientFill.intensity = 8 + (isTitle ? 12 : progress * 16);
-    this.bloomPass.strength = 0.42 + (isTitle ? 0.12 : progress * 0.14) + (allComplete ? 0.08 : 0);
+    this.hemiLight.intensity = 0.92 + (isTitle ? 0.24 : progress * 0.36);
+    this.warmAmbientFill.intensity = 6 + (isTitle ? 8 : progress * 11);
+    this.bloomPass.strength = 0.34 + (isTitle ? 0.08 : progress * 0.1) + (allComplete ? 0.06 : 0);
 
     // Animate cottages
     this.emberTimer += dt;
@@ -752,14 +1014,25 @@ export class HearthbellEngine {
         if (gs < 1) {
           c.giftBoxes.scale.setScalar(Math.min(1, gs + dt * 3.5));
         }
+        const vs = c.villager.scale.x;
+        if (vs < 1) {
+          c.villager.scale.setScalar(Math.min(1, vs + dt * 3.2));
+        }
+        // Happy cheering bob & turn toward Pip!
+        c.villager.position.y = Math.abs(Math.sin(this.totalTime * 4.2 + idx)) * 0.08;
+        const vwx = c.spec.x;
+        const vwz = c.spec.z;
+        c.villager.rotation.y = Math.atan2(this.px - vwx, this.pz - vwz) - c.spec.rotY;
         if (emitEmber && Math.random() > 0.45) {
           this.particles.spawnChimneyEmber(c.chimneyWorldPos.x, c.chimneyWorldPos.y, c.chimneyWorldPos.z);
         }
       } else if (!isTitle) {
+        c.villager.scale.setScalar(0.001);
         c.beacon.rotation.y = this.totalTime * 1.4;
         c.beacon.position.y =
           c.spec.wallHeight + c.spec.roofHeight + 3.05 + Math.sin(this.totalTime * 2.5 + c.spec.x) * 0.28;
       } else if (titleWarm && emitEmber && Math.random() > 0.72) {
+        c.villager.scale.setScalar(1);
         this.particles.spawnChimneyEmber(c.chimneyWorldPos.x, c.chimneyWorldPos.y, c.chimneyWorldPos.z);
       }
     }
@@ -778,6 +1051,22 @@ export class HearthbellEngine {
         b.auraMat.opacity = 0.4 + Math.sin(this.totalTime * 2.8) * 0.18;
       }
       b.glowLight.intensity = b.rung || isTitle ? 18 : 8 + Math.sin(this.totalTime * 2.2) * 2;
+
+      // Live Clocktower Hands marching smoothly toward 12:00 AM midnight!
+      if (b.minuteHands.length > 0) {
+        const startMinsLeft =
+          this.chapter.id === 'candlewick' ? 10 : this.chapter.id === 'belfry' ? 6 : this.chapter.id === 'starspire' ? 3 : 0;
+        const frac = this.chapter.isPeaceful || this.phase === 'victory'
+          ? 1
+          : this.chapter.timeLimitSec > 0
+            ? Math.max(0, Math.min(1, 1 - this.timeRemainingSec / this.chapter.timeLimitSec))
+            : 1;
+        const minsLeft = startMinsLeft * (1 - frac);
+        const minAngle = (minsLeft / 60) * Math.PI * 2;
+        const hourAngle = ((minsLeft / 60) / 12) * Math.PI * 2;
+        for (const mh of b.minuteHands) mh.rotation.z = minAngle;
+        for (const hh of b.hourHands) hh.rotation.z = hourAngle;
+      }
     }
 
     updateOrnaments(this.ornaments, this.totalTime);
@@ -820,6 +1109,18 @@ export class HearthbellEngine {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
       if (this.toastTimer === 0) this.toastText = null;
     }
+
+    if (this.storyBannerTimer > 0) {
+      this.storyBannerTimer = Math.max(0, this.storyBannerTimer - dt);
+      if (this.storyBannerTimer === 0) {
+        const next = this.storyQueue.shift() ?? null;
+        this.activeStoryBanner = next;
+        if (next) {
+          this.storyBannerTimer = 5.0;
+          this.audio.playDialogueChime();
+        }
+      }
+    }
   }
 
   private updateCamera(dt: number): void {
@@ -829,6 +1130,35 @@ export class HearthbellEngine {
       const dist = 31.0;
       this.camPos.set(Math.sin(orbit) * dist, 12.6 + Math.sin(this.totalTime * 0.25) * 0.6, Math.cos(orbit) * dist + 1.5);
       this.camLook.set(0, 6.2, -5.5);
+    } else if (this.phase === 'intro') {
+      const story = CHAPTER_STORY[this.chapter.id];
+      const shot = story.intro[this.introIndex]?.cameraShot ?? 'panorama';
+      const drift = Math.sin(this.totalTime * 0.28);
+      const targetPos = new THREE.Vector3();
+      const targetLook = new THREE.Vector3();
+
+      if (shot === 'pip') {
+        targetPos.set(4.8 + drift * 0.9, 3.6, 13.8);
+        targetLook.set(0, 1.8, 7.6);
+      } else if (shot === 'belfry') {
+        targetPos.set(-10.5 + drift * 2.2, 13.8, -2.5);
+        targetLook.set(0, 12.6, -24.5);
+      } else if (shot === 'market') {
+        targetPos.set(-6.5 + drift * 1.6, 7.8, 12.0);
+        targetLook.set(-19.8, 5.2, 1.2);
+      } else if (shot === 'pond') {
+        targetPos.set(16.5 + drift * 2.4, 9.2, 23.0);
+        targetLook.set(27.0, 5.4, 8.5);
+      } else if (shot === 'aurora') {
+        targetPos.set(drift * 6.5, 9.4, 29.0);
+        targetLook.set(0, 12.5, -18.0);
+      } else {
+        targetPos.set(Math.sin(this.totalTime * 0.16) * 14, 13.0, 29.0);
+        targetLook.set(0, 5.8, -6.5);
+      }
+      const s = Math.min(1, dt * 2.4);
+      this.camPos.lerp(targetPos, s);
+      this.camLook.lerp(targetLook, s);
     } else if (this.phase === 'victory') {
       const orbit = this.totalTime * 0.24;
       this.camPos.set(Math.sin(orbit) * 24, 12.2, Math.cos(orbit) * 24);
@@ -907,6 +1237,21 @@ export class HearthbellEngine {
     const ornamentsFound = this.ornaments.filter((o) => o.collected).length;
 
     const progress = this.getVillageProgress();
+    const story = CHAPTER_STORY[this.chapter.id];
+    const remainingHearths = this.cottages.length - hearthsLit;
+    const remainingBells = this.bells.length - bellsRung;
+    const questText = this.chapter.isPeaceful
+      ? story.questHearths
+      : remainingHearths > 0
+        ? `${story.questHearths} · ${remainingHearths} left`
+        : remainingBells > 0
+          ? `${story.questBells} · ${remainingBells} left`
+          : story.questComplete;
+    const orderIdx = CHAPTER_ORDER.indexOf(this.chapter.id);
+    const nextChapterId =
+      orderIdx >= 0 && orderIdx + 1 < CHAPTER_ORDER.length ? (CHAPTER_ORDER[orderIdx + 1] ?? null) : null;
+    const introLine = this.phase === 'intro' ? (story.intro[this.introIndex] ?? null) : null;
+
     const snapshot: HudSnapshot = {
       phase: this.phase,
       chapter: this.chapter,
@@ -937,11 +1282,22 @@ export class HearthbellEngine {
       toastTone: this.toastTone,
       muted: this.audio.isMuted(),
       bestScore: this.save.bestScores[this.chapter.id] ?? 0,
-      unlockedChapters: this.save.unlockedChapters,
+      bestScores: { ...this.save.bestScores },
+      chapterStars: { ...this.save.chapterStars },
+      unlockedChapters: [...this.save.unlockedChapters],
+      completedChapters: [...this.save.completedChapters],
       isTouchDevice: this.isTouchDevice,
       isNewBest: this.isNewBest,
+      earnedStars: this.earnedStars,
       progressLabel: `${Math.round(progress * 100)}%`,
       loadingProgress: this.loadingProgress,
+      questText,
+      introLine,
+      introIndex: this.introIndex,
+      introTotal: story.intro.length,
+      storyBanner: this.activeStoryBanner,
+      outroLines: this.lastOutroLines,
+      nextChapterId,
     };
     this.onHudUpdate(snapshot);
   }
@@ -987,6 +1343,11 @@ export class HearthbellEngine {
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.onResize);
     this.input.dispose();
+    this.particles.clearTransient();
+    disposeObjectTree(this.chapterRoot);
+    disposeObjectTree(this.world.group);
+    disposeObjectTree(this.grandTree.group);
+    this.composer.dispose();
     this.renderer.dispose();
   }
 }

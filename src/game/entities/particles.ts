@@ -24,15 +24,26 @@ interface Shockwave {
 
 interface SkyLantern {
   mesh: THREE.Group;
+  bodyGeo: THREE.CylinderGeometry;
+  bodyMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.SpriteMaterial;
   velY: number;
   driftPhase: number;
   life: number;
 }
 
+interface FloatingText {
+  sprite: THREE.Sprite;
+  tex: THREE.CanvasTexture;
+  velY: number;
+  life: number;
+  maxLife: number;
+}
+
 /**
  * Unified GPU-friendly particle & VFX manager:
  * wrapping 3D snowfall, ember/note bursts, expanding resonance shockwaves,
- * floating Yule sky lanterns, and festive victory fireworks.
+ * floating Yule sky lanterns, floating score pops, boot snow puffs, and fireworks.
  */
 export class ParticleSystem {
   public readonly group = new THREE.Group();
@@ -45,6 +56,7 @@ export class ParticleSystem {
   private readonly bursts: BurstParticle[] = [];
   private readonly waves: Shockwave[] = [];
   private readonly lanterns: SkyLantern[] = [];
+  private readonly popups: FloatingText[] = [];
   private readonly textures: ProceduralTextureSet;
 
   constructor(textures: ProceduralTextureSet) {
@@ -142,26 +154,27 @@ export class ParticleSystem {
 
   public spawnSkyLantern(x: number, y: number, z: number): void {
     const g = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.22, 0.52, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffd27a }),
-    );
-    const halo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.textures.glowSprite,
-        color: 0xffa838,
-        transparent: true,
-        opacity: 0.7,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
+    const bodyGeo = new THREE.CylinderGeometry(0.28, 0.22, 0.52, 8);
+    const bodyMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    const haloMat = new THREE.SpriteMaterial({
+      map: this.textures.glowSprite,
+      color: 0xffa838,
+      transparent: true,
+      opacity: 0.7,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const halo = new THREE.Sprite(haloMat);
     halo.scale.set(1.6, 1.6, 1);
     g.add(body, halo);
     g.position.set(x, y, z);
     this.group.add(g);
     this.lanterns.push({
       mesh: g,
+      bodyGeo,
+      bodyMat,
+      haloMat,
       velY: 1.5 + Math.random() * 1.1,
       driftPhase: Math.random() * Math.PI * 2,
       life: 0,
@@ -192,6 +205,57 @@ export class ParticleSystem {
     });
   }
 
+  public spawnFloatingText(x: number, y: number, z: number, text: string, color = '#ffe59e'): void {
+    if (this.popups.length > 18) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '700 40px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(7, 15, 34, 0.85)';
+    ctx.strokeText(text, 128, 42);
+    ctx.fillStyle = color;
+    ctx.fillText(text, 128, 42);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, y, z);
+    sprite.scale.set(3.4, 1.06, 1);
+    this.group.add(sprite);
+    this.popups.push({ sprite, tex, velY: 2.1, life: 0, maxLife: 1.05 });
+  }
+
+  public spawnStepPuff(x: number, y: number, z: number, onIce: boolean): void {
+    if (this.bursts.length > 260) return;
+    const mat = new THREE.SpriteMaterial({
+      map: this.textures.snowSprite,
+      color: onIce ? 0xbbeeff : 0xeef5ff,
+      transparent: true,
+      opacity: onIce ? 0.65 : 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x + (Math.random() - 0.5) * 0.25, y + 0.14, z + (Math.random() - 0.5) * 0.25);
+    this.group.add(sprite);
+    this.bursts.push({
+      sprite,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.6 + Math.random() * 0.55, (Math.random() - 0.5) * 0.8),
+      life: 0,
+      maxLife: 0.42 + Math.random() * 0.2,
+      gravity: onIce ? 0.4 : 1.5,
+      scale0: onIce ? 0.2 : 0.26,
+      scale1: 0.52,
+    });
+  }
+
   public clearTransient(): void {
     for (const b of this.bursts) {
       this.group.remove(b.sprite);
@@ -210,8 +274,18 @@ export class ParticleSystem {
 
     for (const l of this.lanterns) {
       this.group.remove(l.mesh);
+      l.bodyGeo.dispose();
+      l.bodyMat.dispose();
+      l.haloMat.dispose();
     }
     this.lanterns.length = 0;
+
+    for (const p of this.popups) {
+      this.group.remove(p.sprite);
+      p.sprite.material.dispose();
+      p.tex.dispose();
+    }
+    this.popups.length = 0;
   }
 
   public update(
@@ -295,8 +369,27 @@ export class ParticleSystem {
       l.mesh.position.x += Math.sin(time * 0.9 + l.driftPhase) * 0.45 * dt;
       if (l.life > 18 || l.mesh.position.y > 46) {
         this.group.remove(l.mesh);
+        l.bodyGeo.dispose();
+        l.bodyMat.dispose();
+        l.haloMat.dispose();
         this.lanterns.splice(i, 1);
       }
+    }
+
+    // 5. Update floating 3D score/harmony popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i]!;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        this.group.remove(p.sprite);
+        p.sprite.material.dispose();
+        p.tex.dispose();
+        this.popups.splice(i, 1);
+        continue;
+      }
+      const t = p.life / p.maxLife;
+      p.sprite.position.y += p.velY * (1 - t * 0.4) * dt;
+      p.sprite.material.opacity = 1 - Math.pow(t, 1.8);
     }
   }
 }

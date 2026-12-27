@@ -12,9 +12,10 @@ export class HearthAudio {
   private padGain: GainNode | null = null;
   private muted = false;
   private unlocked = false;
-  private beatAccum = 0;
+  private paused = false;
   private stepIdx = 0;
   private villageProgress = 0;
+  private noiseBuffer: AudioBuffer | null = null;
 
   // Bright D-major / Lydian winter carol scale frequencies (Hz)
   private readonly scaleNotes = [
@@ -47,9 +48,21 @@ export class HearthAudio {
   public setMuted(mute: boolean): void {
     this.muted = mute;
     if (this.masterGain && this.ctx) {
-      const target = mute ? 0 : 0.72;
+      const target = mute || this.paused ? 0 : 0.72;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.06);
     }
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (this.masterGain && this.ctx) {
+      const target = this.muted ? 0 : paused ? 0.14 : 0.72;
+      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
+    }
+  }
+
+  public resetMusicSequence(): void {
+    this.stepIdx = 0;
   }
 
   public toggleMute(): boolean {
@@ -80,7 +93,7 @@ export class HearthAudio {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.72;
+      this.masterGain.gain.value = this.muted ? 0 : this.paused ? 0.14 : 0.72;
       this.masterGain.connect(this.ctx.destination);
 
       this.initAmbientBed();
@@ -102,6 +115,7 @@ export class HearthAudio {
       last = (last + 0.02 * white) / 1.02;
       data[i] = last * 3.0;
     }
+    this.noiseBuffer = buffer;
     const noise = this.ctx.createBufferSource();
     noise.buffer = buffer;
     noise.loop = true;
@@ -136,21 +150,124 @@ export class HearthAudio {
     }
   }
 
-  /** Called every frame during gameplay to drive the gentle music-box pulse. */
-  public updateBeat(dt: number, active: boolean): void {
-    if (!this.ctx || !this.masterGain || this.muted || !active) return;
-    const beatSec = 60 / BEAT.bpm;
-    this.beatAccum += dt;
-    if (this.beatAccum >= beatSec) {
-      this.beatAccum -= beatSec;
-      const note = this.lullabyNotes[this.stepIdx % this.lullabyNotes.length]!;
-      this.stepIdx++;
-      this.playMusicBoxTick(note, 0.025 + this.villageProgress * 0.045);
-      // Add subtle upper sparkle harmonic once village passes 45%
-      if (this.villageProgress > 0.45 && this.stepIdx % 2 === 0) {
-        this.playMusicBoxTick(note * 2, 0.015 + this.villageProgress * 0.02);
-      }
+  /** Triggered by the engine's unified beat clock so audio & visual pulse never drift apart. */
+  public triggerBeatTick(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const note = this.lullabyNotes[this.stepIdx % this.lullabyNotes.length]!;
+    this.stepIdx++;
+    this.playMusicBoxTick(note, 0.025 + this.villageProgress * 0.045);
+    if (this.villageProgress > 0.45 && this.stepIdx % 2 === 0) {
+      this.playMusicBoxTick(note * 2, 0.015 + this.villageProgress * 0.02);
     }
+  }
+
+  /** Crisp snow-crunch footstep or delicate ice-skate scrape synced to Pip's stride. */
+  public playFootstep(onIce: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const offset = Math.random() * 1.8;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(onIce ? 2100 + Math.random() * 500 : 720 + Math.random() * 240, now);
+    filter.Q.setValueAtTime(onIce ? 3.2 : 1.1, now);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(onIce ? 0.045 : 0.06, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + (onIce ? 0.14 : 0.095));
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, offset, 0.18);
+  }
+
+  /** Soft muffled snow thump when landing from a jump or glide. */
+  public playLand(impactSpeed: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const amt = Math.min(1, Math.max(0.2, impactSpeed / 14));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.12);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.09 * amt, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  /** Delicate brass clocktower tick for the final 10 seconds before midnight. */
+  public playClockTick(isAccent: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isAccent ? 1040 : 820, now);
+    osc.frequency.exponentialRampToValueAtTime(isAccent ? 480 : 380, now + 0.045);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(isAccent ? 0.09 : 0.06, now + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  /** Warm per-character talk blip during dialogue reveals. */
+  public playTalkBlip(speaker: string): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const base: Record<string, number> = {
+      narrator: 587.33,
+      pip: 698.46,
+      bram: 293.66,
+      maren: 440.0,
+      nora: 523.25,
+    };
+    const freq = (base[speaker] ?? 493.88) * (0.96 + Math.random() * 0.08);
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = speaker === 'bram' ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.032, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.068);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  /** Soft harp-like chime when a storybook dialogue card advances. */
+  public playDialogueChime(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(739.99, now);
+    osc.frequency.exponentialRampToValueAtTime(880.0, now + 0.08);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.06, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.45);
+  }
+
+  /** Keeps type compatibility check quiet if unused. */
+  public getBeatIntervalSec(): number {
+    return 60 / BEAT.bpm;
   }
 
   private playMusicBoxTick(freq: number, volume: number): void {
@@ -347,6 +464,7 @@ export class HearthAudio {
   }
 
   public playFrostNudge(): void {
+    this.unlock();
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();

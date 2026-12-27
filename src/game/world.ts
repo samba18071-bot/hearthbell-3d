@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PALETTE, PHYSICS } from './constants.ts';
 import { createFrozenIceMaterial } from './shaders.ts';
 import type { ProceduralTextureSet } from './textures.ts';
-import type { BoxCollider } from './types.ts';
+import type { BoxCollider, CircleCollider } from './types.ts';
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -146,6 +146,7 @@ export function resolveWallCollisions(
   feetY: number,
   radius: number,
   colliders: BoxCollider[],
+  circles: CircleCollider[] = [],
 ): { x: number; z: number } {
   let outX = x;
   let outZ = z;
@@ -178,6 +179,23 @@ export function resolveWallCollisions(
     }
   }
 
+  for (const c of circles) {
+    if (feetY >= c.topY - 0.35) continue;
+    const dx = outX - c.x;
+    const dz = outZ - c.z;
+    const minDist = c.radius + radius;
+    const dist = Math.hypot(dx, dz);
+    if (dist < minDist) {
+      if (dist > 0.0001) {
+        const s = minDist / dist;
+        outX = c.x + dx * s;
+        outZ = c.z + dz * s;
+      } else {
+        outZ = c.z + minDist;
+      }
+    }
+  }
+
   return { x: outX, z: outZ };
 }
 
@@ -185,6 +203,7 @@ export interface WorldVisuals {
   group: THREE.Group;
   iceMaterial: THREE.ShaderMaterial;
   lampBulbs: THREE.MeshStandardMaterial[];
+  propColliders: CircleCollider[];
   update(time: number, villageProgress: number): void;
 }
 
@@ -383,6 +402,12 @@ export function buildWorldEnvironment(textures: ProceduralTextureSet): WorldVisu
   }
   group.add(bridgeGroup);
 
+  // Solid stone curbing apron where the bridge west ramp meets the plaza approach
+  const abutment = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.55, PHYSICS.bridgeHalfWidth * 2 + 0.5), bridgeStoneMat);
+  abutment.position.set(PHYSICS.bridgeX - PHYSICS.bridgeHalfLen - 0.6, -0.04, PHYSICS.bridgeZ);
+  abutment.receiveShadow = true;
+  group.add(abutment);
+
   // 5. Victorian Town Square Lampposts + overhead catenary fairy-light garlands
   const lampCount = 8;
   const lampRadius = 9.4;
@@ -454,12 +479,12 @@ export function buildWorldEnvironment(textures: ProceduralTextureSet): WorldVisu
   const pineSnowMat = new THREE.MeshStandardMaterial({ color: 0xe6f0ff, roughness: 0.82 });
 
   const treeSpots: Array<[number, number, number]> = [
-    [-21, 14, 1.15], [-26, 18, 1.35], [-19, 25, 1.2], [-8, 28, 1.3], [4, 27, 1.1],
-    [16, 26, 1.28], [28, 24, 1.1], [34, 10, 1.4], [32, -3, 1.2], [29, -12, 1.35],
+    [-21, 14, 1.15], [-26, 18, 1.35], [-19, 28, 1.2], [-8, 28, 1.3], [4, 27, 1.1],
+    [16, 26, 1.28], [32.5, 25.5, 1.1], [34, 10, 1.4], [32, -3, 1.2], [29, -12, 1.35],
     [18, -24, 1.45], [12, -29, 1.25], [-12, -28, 1.4], [-22, -26, 1.25], [-32, -16, 1.38],
     [-34, -2, 1.2], [-33, 10, 1.35], [-30, 23, 1.5], [22, -29, 1.55], [-26, -30, 1.5],
     [36, 19, 1.6], [37, -19, 1.55], [-4, -34, 1.35], [6, -34, 1.3], [1.5, 25, 0.92],
-    [-10.5, 25.5, 1.0], [29.5, 12.5, 0.95], [17.8, -1.2, 0.82], [-8.8, -20.5, 0.95], [8.8, -20.5, 1.0],
+    [-10.5, 25.5, 1.0], [32.5, 13.5, 0.95], [17.8, -1.2, 0.82], [-8.8, -20.5, 0.95], [6.4, -23.5, 1.0],
   ];
 
   // Outer dense alpine forest silhouette
@@ -546,9 +571,9 @@ export function buildWorldEnvironment(textures: ProceduralTextureSet): WorldVisu
   const scarfMat = new THREE.MeshStandardMaterial({ color: PALETTE.crimson, roughness: 0.85 });
   const hatMat = new THREE.MeshStandardMaterial({ color: 0x1d2330, roughness: 0.7 });
   const snowmenSpots: Array<[number, number, number]> = [
-    [7.8, 7.6, -0.7],
+    [4.4, 7.6, -0.7],
     [-6.6, 11.2, 0.4],
-    [22.5, 18.0, -2.1],
+    [21.5, 22.8, -2.1],
   ];
   for (const [mx, mz, mr] of snowmenSpots) {
     const my = getTerrainHeight(mx, mz);
@@ -583,10 +608,110 @@ export function buildWorldEnvironment(textures: ProceduralTextureSet): WorldVisu
     group.add(man);
   }
 
+  const propColliders: CircleCollider[] = [];
+
+  // 9. Wooden Village Signpost pointing to Belfry, Market & Frozen Pond
+  const signMat = new THREE.MeshStandardMaterial({ color: 0x5c3826, roughness: 0.85 });
+  const signTrim = new THREE.MeshStandardMaterial({ color: PALETTE.brass, metalness: 0.65, roughness: 0.35 });
+  const signX = 4.6;
+  const signZ = -5.8;
+  const signGroup = new THREE.Group();
+  signGroup.position.set(signX, getTerrainHeight(signX, signZ), signZ);
+  const sPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.75, 8), signMat);
+  sPost.position.y = 1.37;
+  sPost.castShadow = true;
+  const sCap = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.22, 6), signTrim);
+  sCap.position.y = 2.86;
+  const boardAngles: Array<[number, number]> = [
+    [2.32, 0.0],          // Belfry (North)
+    [1.96, -Math.PI / 2], // Market (West)
+    [1.62, Math.PI / 2.6], // Pond (East-SE)
+  ];
+  for (const [by, ba] of boardAngles) {
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 0.07), signMat);
+    board.position.set(Math.sin(ba) * 0.38, by, -Math.cos(ba) * 0.38);
+    board.rotation.y = -ba + Math.PI / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.22, 4), signTrim);
+    tip.rotation.z = -Math.PI / 2;
+    tip.position.x = 0.54;
+    board.add(tip);
+    signGroup.add(board);
+  }
+  signGroup.add(sPost, sCap);
+  group.add(signGroup);
+  propColliders.push({ id: 'signpost', x: signX, z: signZ, radius: 0.26, topY: 2.9 });
+
+  // 10. Snow-dusted wooden park benches flanking Town Square
+  const benchMat = new THREE.MeshStandardMaterial({ color: 0x623b26, roughness: 0.85 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x242c3c, roughness: 0.5, metalness: 0.72 });
+  const benchSpots: Array<[number, number, number]> = [
+    [-5.6, 5.2, 2.35],
+    [5.6, 5.2, -2.35],
+  ];
+  benchSpots.forEach(([bx, bz, br], idx) => {
+    const bg = new THREE.Group();
+    bg.position.set(bx, getTerrainHeight(bx, bz), bz);
+    bg.rotation.y = br;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.58), benchMat);
+    seat.position.y = 0.46;
+    seat.castShadow = true;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.44, 0.1), benchMat);
+    back.position.set(0, 0.82, -0.24);
+    back.rotation.x = -0.15;
+    const snowSeat = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.06, 0.36), snowCapMat);
+    snowSeat.position.set(0, 0.54, 0.04);
+    for (const lx of [-0.76, 0.76]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.52), ironMat);
+      leg.position.set(lx, 0.24, 0);
+      bg.add(leg);
+    }
+    bg.add(seat, back, snowSeat);
+    group.add(bg);
+    propColliders.push({ id: `bench_${idx}`, x: bx, z: bz, radius: 0.75, topY: 1.1 });
+  });
+
+  // 11. Festive crimson wooden sleigh piled with gifts on the NW plaza edge
+  const sleighX = -6.4;
+  const sleighZ = -3.6;
+  const sleigh = new THREE.Group();
+  sleigh.position.set(sleighX, getTerrainHeight(sleighX, sleighZ), sleighZ);
+  sleigh.rotation.y = 0.72;
+  const sleighRed = new THREE.MeshStandardMaterial({ color: PALETTE.crimson, roughness: 0.46, metalness: 0.12 });
+  const runnerGeo = new THREE.BoxGeometry(0.1, 0.1, 2.35);
+  for (const rx of [-0.62, 0.62]) {
+    const runner = new THREE.Mesh(runnerGeo, signTrim);
+    runner.position.set(rx, 0.12, 0);
+    sleigh.add(runner);
+    const curl = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.05, 6, 12, Math.PI * 0.9), signTrim);
+    curl.rotation.y = Math.PI / 2;
+    curl.position.set(rx, 0.32, 1.14);
+    sleigh.add(curl);
+  }
+  const sledBody = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.62, 1.9), sleighRed);
+  sledBody.position.set(0, 0.52, -0.05);
+  sledBody.castShadow = true;
+  const sledBack = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.52, 0.16), sleighRed);
+  sledBack.position.set(0, 0.96, -0.92);
+  sledBack.rotation.x = -0.25;
+  const giftA = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.46, 0.55),
+    new THREE.MeshStandardMaterial({ color: 0x2b7e5f, roughness: 0.6 }),
+  );
+  giftA.position.set(-0.24, 1.0, -0.25);
+  const giftB = new THREE.Mesh(
+    new THREE.BoxGeometry(0.48, 0.56, 0.48),
+    new THREE.MeshStandardMaterial({ color: 0xffcf5a, roughness: 0.45, metalness: 0.3 }),
+  );
+  giftB.position.set(0.28, 1.06, 0.22);
+  sleigh.add(sledBody, sledBack, giftA, giftB);
+  group.add(sleigh);
+  propColliders.push({ id: 'sleigh', x: sleighX, z: sleighZ, radius: 1.05, topY: 1.5 });
+
   return {
     group,
     iceMaterial,
     lampBulbs: lanternBulbMats,
+    propColliders,
     update(time: number, villageProgress: number) {
       iceMaterial.uniforms.uTime!.value = time;
       iceMaterial.uniforms.uProgress!.value = villageProgress;

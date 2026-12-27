@@ -7,7 +7,7 @@ import type { ChapterConfig, ChapterId, CottageSpec, OrnamentSpec, SpireBellSpec
 const BASE_COTTAGES: CottageSpec[] = [
   // Inner Ring — Candlewick Lane
   { id: 'c_sw_bakery', x: -13.5, z: 7.5, rotY: 0.45, width: 5.8, depth: 4.8, wallHeight: 3.4, roofHeight: 2.8, style: 'gingerbread', chimneyOffset: { x: 1.5, z: -1.1 }, hasAwning: true },
-  { id: 'c_se_watch', x: 9.2, z: 18.6, rotY: -0.42, width: 5.4, depth: 4.6, wallHeight: 3.2, roofHeight: 2.5, style: 'timber', chimneyOffset: { x: -1.3, z: -1.0 } },
+  { id: 'c_se_watch', x: 7.4, z: 20.6, rotY: -0.42, width: 5.4, depth: 4.6, wallHeight: 3.2, roofHeight: 2.5, style: 'timber', chimneyOffset: { x: -1.3, z: -1.0 } },
   { id: 'c_w_bookshop', x: -15.5, z: -3.2, rotY: 1.42, width: 6.2, depth: 4.8, wallHeight: 3.6, roofHeight: 2.9, style: 'brick', chimneyOffset: { x: 1.6, z: 1.1 }, hasAwning: true },
   { id: 'c_nw_toymaker', x: -11.5, z: -13.5, rotY: 0.85, width: 5.6, depth: 4.6, wallHeight: 3.5, roofHeight: 2.7, style: 'alpine', chimneyOffset: { x: -1.4, z: -0.9 } },
   { id: 'c_ne_caroler', x: 12.2, z: -7.5, rotY: -0.9, width: 5.8, depth: 4.6, wallHeight: 3.4, roofHeight: 2.8, style: 'slate', chimneyOffset: { x: 1.4, z: -1.0 } },
@@ -23,7 +23,7 @@ const EXTRA_BELFRY_COTTAGES: CottageSpec[] = [
 ];
 
 const EXTRA_STARSPIRE_COTTAGES: CottageSpec[] = [
-  { id: 'c_s_gatehouse', x: -14.8, z: 22.8, rotY: 0.5, width: 5.4, depth: 4.5, wallHeight: 3.5, roofHeight: 2.8, style: 'brick', chimneyOffset: { x: -1.4, z: -0.8 } },
+  { id: 'c_s_gatehouse', x: -18.2, z: 22.8, rotY: 0.48, width: 5.4, depth: 4.5, wallHeight: 3.5, roofHeight: 2.8, style: 'brick', chimneyOffset: { x: -1.4, z: -0.8 } },
   { id: 'c_ne_observatory', x: 22.8, z: -15.5, rotY: -1.1, width: 5.8, depth: 5.0, wallHeight: 4.1, roofHeight: 3.1, style: 'slate', chimneyOffset: { x: 1.4, z: -1.0 }, hasTower: true },
   { id: 'c_w_choirhouse', x: -26.5, z: -7.5, rotY: 1.62, width: 5.6, depth: 4.5, wallHeight: 3.6, roofHeight: 2.9, style: 'timber', chimneyOffset: { x: 1.2, z: 0.9 }, hasAwning: true },
 ];
@@ -51,9 +51,9 @@ const MARKET_ARCH_BELL: SpireBellSpec = {
 const CHAPEL_BELL: SpireBellSpec = {
   id: 'bell_chapel',
   label: 'Pond Chapel Bell',
-  x: 24.5,
+  x: 30.2,
   y: 8.6,
-  z: 10.6,
+  z: 8.0,
   rotY: -1.45,
   kind: 'chapel',
 };
@@ -84,8 +84,8 @@ export const CHAPTERS: ChapterConfig[] = [
     id: 'candlewick',
     index: 0,
     name: 'Candlewick Lane',
-    subtitle: 'Chapter I · 11:57 PM',
-    description: 'Awaken the cozy inner cottages, glide on chimney updrafts, and toll the Midnight Belfry.',
+    subtitle: 'Chapter I · 11:50 PM · The First Ember',
+    description: 'The Long Hush quenched Town Square. Rekindle Candlewick Lane and toll the Midnight Belfry.',
     timeLimitSec: 175,
     isPeaceful: false,
     snowIntensity: 0.72,
@@ -110,8 +110,8 @@ export const CHAPTERS: ChapterConfig[] = [
     id: 'belfry',
     index: 1,
     name: 'Belfry Crossing',
-    subtitle: 'Chapter II · 11:54 PM',
-    description: 'Chain carol harmonies across the outer chalets and awaken both the Market Arch and Belfry.',
+    subtitle: 'Chapter II · 11:54 PM · Voices Across the Snow',
+    description: 'Follow the carol out to the ridge chalets and harmonize the Market Arch with the Belfry.',
     timeLimitSec: 195,
     isPeaceful: false,
     snowIntensity: 0.9,
@@ -138,8 +138,8 @@ export const CHAPTERS: ChapterConfig[] = [
     id: 'starspire',
     index: 2,
     name: 'Starspire Vigil',
-    subtitle: 'Chapter III · 11:50 PM',
-    description: 'Brave the peak midnight blizzard, ring all three great bells, and crown the Evergreen Star.',
+    subtitle: 'Chapter III · 11:57 PM · The Midnight Chorus',
+    description: 'Brave the final blizzard, awaken all 14 hearths, and unite all three bells to crown the Star.',
     timeLimitSec: 220,
     isPeaceful: false,
     snowIntensity: 1.15,
@@ -153,7 +153,7 @@ export const CHAPTERS: ChapterConfig[] = [
       { id: 'sq_1', x: -8.0, z: -4.0, orbitRadius: 7.2, speed: 0.66, phase: 0.0, radius: 3.4 },
       { id: 'sq_2', x: 16.5, z: 11.5, orbitRadius: 7.8, speed: -0.6, phase: 1.1, radius: 3.4 },
       { id: 'sq_3', x: -20.5, z: 0.5, orbitRadius: 6.2, speed: 0.68, phase: 2.3, radius: 3.3 },
-      { id: 'sq_4', x: 24.5, z: 10.6, orbitRadius: 6.0, speed: -0.64, phase: 3.4, radius: 3.3 },
+      { id: 'sq_4', x: 29.8, z: 8.0, orbitRadius: 5.8, speed: -0.64, phase: 3.4, radius: 3.3 },
       { id: 'sq_5', x: 0.0, z: -18.5, orbitRadius: 6.6, speed: 0.72, phase: 4.5, radius: 3.3 },
       { id: 'sq_6', x: 16.0, z: -13.0, orbitRadius: 6.4, speed: -0.6, phase: 5.2, radius: 3.3 },
     ],
@@ -168,8 +168,8 @@ export const CHAPTERS: ChapterConfig[] = [
     id: 'yule',
     index: 3,
     name: 'Peaceful Yule',
-    subtitle: 'Free-Roam · Endless Twilight',
-    description: 'Wander freely with no timer or blizzard chill — ride updrafts, collect stars, and spark fireworks.',
+    subtitle: 'Epilogue · 12:00 AM · Free-Roam',
+    description: 'Every hearth shines beneath the aurora — skate, glide, and ring bells to spark fireworks.',
     timeLimitSec: 0,
     isPeaceful: true,
     snowIntensity: 0.55,

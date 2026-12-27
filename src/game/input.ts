@@ -5,6 +5,8 @@ export interface InputActions {
   onMuteToggle: () => void;
   onRestart: () => void;
   onFirstGesture: () => void;
+  onAdvanceIntro: () => void;
+  onSkipIntro: () => void;
 }
 
 export class InputController {
@@ -27,11 +29,16 @@ export class InputController {
   private readonly canvas: HTMLCanvasElement;
   private readonly actions: InputActions;
   private active = false;
+  private introActive = false;
 
   constructor(canvas: HTMLCanvasElement, actions: InputActions) {
     this.canvas = canvas;
     this.actions = actions;
     this.bind();
+  }
+
+  public setIntroActive(introActive: boolean): void {
+    this.introActive = introActive;
   }
 
   public setGameplayActive(active: boolean): void {
@@ -44,6 +51,10 @@ export class InputController {
       this.touchMoveX = 0;
       this.touchMoveZ = 0;
       this.touchJumpHeld = false;
+      this.dragging = false;
+      this.dragMoved = false;
+      this.camYawDelta = 0;
+      this.camPitchDelta = 0;
     }
   }
 
@@ -69,7 +80,7 @@ export class InputController {
     this.dashQueued = true;
   }
 
-  public consume(): InputState {
+  public consume(dt = 1 / 60): InputState {
     let moveX = this.touchMoveX;
     let moveZ = this.touchMoveZ;
 
@@ -84,8 +95,8 @@ export class InputController {
       moveZ /= len;
     }
 
-    if (this.keys.has('KeyQ')) this.camYawDelta -= 1.8 / 60;
-    if (this.keys.has('KeyE')) this.camYawDelta += 1.8 / 60;
+    if (this.keys.has('KeyQ')) this.camYawDelta -= 1.8 * dt;
+    if (this.keys.has('KeyE')) this.camYawDelta += 1.8 * dt;
 
     const state: InputState = {
       moveX,
@@ -110,11 +121,21 @@ export class InputController {
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     this.actions.onFirstGesture();
 
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-      if (this.active) e.preventDefault();
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Enter'].includes(e.code)) {
+      if (this.active || this.introActive) e.preventDefault();
     }
 
     if (!e.repeat) {
+      if (this.introActive) {
+        if (e.code === 'Escape') {
+          this.actions.onSkipIntro();
+          return;
+        }
+        if (e.code === 'Space' || e.code === 'Enter') {
+          this.actions.onAdvanceIntro();
+          return;
+        }
+      }
       if (e.code === 'Escape' || e.code === 'KeyP') {
         this.actions.onPauseToggle();
         return;

@@ -12,10 +12,16 @@ function bootstrap(): void {
   let engine: HearthbellEngine;
 
   const hud = new HearthbellHud(uiRoot, {
-    onStartChapter: (id) => engine.startChapter(id),
+    onStartChapter: (id, skipIntro) => engine.startChapter(id, skipIntro),
+    onAdvanceIntro: () => {
+      if (hud.consumeIntroStep()) return;
+      engine.advanceIntro();
+    },
+    onSkipIntro: () => engine.skipIntro(),
+    onTalkBlip: (speaker) => engine.playTalkBlip(speaker),
     onTogglePause: () => engine.togglePause(),
     onToggleMute: () => engine.toggleMute(),
-    onRestart: () => engine.startChapter(currentChapter),
+    onRestart: () => engine.startChapter(currentChapter, true),
     onReturnTitle: () => engine.returnToTitle(),
     onTriggerBell: () => engine.triggerBellAction(),
     onTriggerDash: () => engine.triggerDashAction(),

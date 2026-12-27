@@ -373,25 +373,7 @@ function createClockFace(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Clock hands frozen right before Midnight (11:55)
-  ctx.strokeStyle = '#1f1208';
-  ctx.lineCap = 'round';
-  ctx.lineWidth = 8;
-  ctx.beginPath();
-  ctx.moveTo(128, 128);
-  ctx.lineTo(128 - 18, 128 - 52);
-  ctx.stroke();
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(128, 128);
-  ctx.lineTo(128 - 32, 128 - 76);
-  ctx.stroke();
-
-  ctx.fillStyle = '#c9353c';
-  ctx.beginPath();
-  ctx.arc(128, 128, 8, 0, Math.PI * 2);
-  ctx.fill();
-
+  // Dynamic 3D clock hands are rendered on the tower faces so they march live toward 12:00 AM.
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
